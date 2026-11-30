@@ -139,6 +139,63 @@
   --ease-hero: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
+/* ---------- 看板交互动效（B+C 方案） ---------- */
+/* C 拖拽摇摆：DragOverlay 克隆往复微倾（transform 由动画整体接管） */
+@keyframes board-wobble {
+  0%,
+  100% {
+    transform: rotate(-2deg) scale(1.04);
+  }
+  50% {
+    transform: rotate(2deg) scale(1.04);
+  }
+}
+
+/* C 落定弹跳：卡片落位后短促回弹（scale 1 → 复位） */
+@keyframes board-drop-bounce {
+  0% {
+    transform: scale(1.06);
+  }
+  55% {
+    transform: scale(0.98);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* B 列呼吸光晕：拖拽悬停合法列时按列主题色呼吸（颜色由 --glow 注入） */
+@keyframes board-column-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 var(--glow, rgba(43, 92, 255, 0));
+  }
+  50% {
+    box-shadow: 0 0 26px 5px var(--glow, rgba(43, 92, 255, 0.35));
+  }
+}
+
+.board-wobble {
+  animation: board-wobble 0.9s ease-in-out infinite;
+}
+
+.board-drop-bounce {
+  animation: board-drop-bounce 0.26s ease-out both;
+}
+
+.board-column-glow {
+  animation: board-column-glow 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .board-wobble,
+  .board-drop-bounce,
+  .board-column-glow {
+    animation: none !important;
+  }
+}
+
+
 @theme inline {
   --color-hero-ink: var(--hero-ink);
   --color-hero-primary: var(--hero-primary);
