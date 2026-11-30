@@ -1,20 +1,27 @@
 // ============================================================
-// 看板页：投递漏斗 6 列视图 ——「深空雷达 · Mission Control」暗色版
+// 看板页：投递看板（浅色主题，按 UI 设计图实现）
 // ============================================================
 // 数据流：适配层 board-api → 纯 reducer board-reducer → 列/卡片组件
-// （与旧版完全一致：乐观更新/回滚/状态机校验/埋点全部保留，仅重写视觉层）。
+// （乐观更新 / 回滚 / 状态机校验 / 埋点沿用原数据层逻辑，仅重写视觉层）。
 //
-// 视觉：three.js 深空雷达背景（RadarScene，dynamic ssr:false 按需加载）
-//   + CSS 氛围光晕层 + 玻璃拟态列与卡片。
-//   配色：深空底 #05070e / 电光克莱因蓝 #3d6bff / 品牌青 #75e6ed /
-//         琥珀 #f5b04d 仅作截止警示 / 翡翠 #34d399 表 Offer / 珊瑚红 #ff6b6b 表未通过。
+// 结构：
+//   AppShell（左侧导航 + 顶部搜索栏）
+//     ├─ 面包屑：首页 / 投递看板
+//     ├─ 页头：标题 + 副标题 + 「新建卡片」主操作
+//     ├─ 六列看板：意向 / 已投递 / 笔试测评 / 面试中（4 个面试态归并）/ Offer / 未通过
+//     ├─ 卡片详情抽屉：点击卡片打开（笔记编辑 / 环节时间线 / 删除二次确认）
+//     └─ 底部统计：共投 / 笔试中 / 面试中 / Offer（含较上周变化）
+//
+// 拖拽：dnd-kit 编排，拖动中的卡片由 DragOverlay 渲染加深阴影的克隆
+// （提示可落位），悬停列按流转合法性高亮（蓝=可放、红=不可放）。
 // ============================================================
 'use client'
 
 import { useEffect, useReducer, useRef, useState } from 'react'
-import dynamic from 'next/dynamic'
+import Link from 'next/link'
 import {
   DndContext,
+  DragOverlay,
   KeyboardSensor,
   PointerSensor,
   useSensor,
@@ -23,12 +30,19 @@ import {
   type DragOverEvent,
   type DragStartEvent,
 } from '@dnd-kit/core'
-import { Loader2, Plus, Radar } from 'lucide-react'
-
 import {
-  BoardColumn,
-  type DropHighlight,
-} from '@/components/board/BoardColumn'
+  ClipboardPen,
+  FileText,
+  Gift,
+  Loader2,
+  Plus,
+  Users,
+  type LucideIcon,
+} from 'lucide-react'
+
+import { AppShell } from '@/components/board/AppShell'
+import { BoardColumn, type DropHighlight } from '@/components/board/BoardColumn'
+import { CardFace } from '@/components/board/ApplicationCard'
 import { ApplicationDrawer } from '@/components/board/ApplicationDrawer'
 import { CreateApplicationModal } from '@/components/board/CreateApplicationModal'
 import {
@@ -39,54 +53,63 @@ import {
   moveApplicationStatus,
   saveApplicationNotes,
 } from '@/components/board/board-api'
+import type { TimelineEvent } from '@/components/board/mock-events'
 import { boardReducer } from '@/components/board/board-reducer'
 import {
   BOARD_COLUMNS,
   canTransition,
-  daysUntilDeadline,
   resolveTargetStatus,
 } from '@/components/board/status'
-import { COLUMN_ACCENTS } from '@/components/board/status-visual'
-import type { TimelineEvent } from '@/components/board/mock-events'
 import { track } from '@/lib/analytics'
-import type { Application } from '@/mocks/applications'
 import type { ApplicationFormValues } from './application-form.schema'
 
-// 3D 背景：纯客户端渲染，服务端跳过（WebGL 依赖浏览器上下文）
-const RadarScene = dynamic(() => import('@/components/board/RadarScene'), {
-  ssr: false,
-})
-
-/** 轻提示语气：成功用电光蓝描边，失败用警示红 */
+/** 轻提示语气：成功用中性色，失败用警示红 */
 type ToastTone = 'success' | 'error'
+
+/** 底部统计卡配置：图标 + 配色（与设计图一致） */
+interface StatCardConfig {
+  label: string
+  icon: LucideIcon
+  iconClassName: string
+}
+
+const STAT_CARDS: StatCardConfig[] = [
+  { label: '共投', icon: FileText, iconClassName: 'bg-[#eef3fe] text-[#2b5cff]' },
+  { label: '笔试中', icon: ClipboardPen, iconClassName: 'bg-[#f1edfd] text-[#7c5cd6]' },
+  { label: '面试中', icon: Users, iconClassName: 'bg-[#fff3e6] text-[#ef8f1f]' },
+  { label: 'Offer', icon: Gift, iconClassName: 'bg-[#e6f6ee] text-[#1ea35c]' },
+]
+
+/** 较上周变化（mock 静态数据，历史统计接口就绪后替换） */
+const WEEKLY_DELTAS = [3, 2, 1, 1] as const
 
 export default function BoardPage() {
   // 看板卡片列表：唯一状态源，全部变更走 reducer（乐观更新/回滚的载体）
   const [applications, dispatch] = useReducer(boardReducer, [])
   const [loading, setLoading] = useState(true)
   const [modalOpen, setModalOpen] = useState(false)
-  // 详情抽屉：只存选中 id，展示对象从列表派生（笔记/状态变更即时反映，无副本漂移）
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const selected =
-    applications.find((app) => app.id === selectedId) ?? null
-  // 时间线：随选中卡片拉取（契约对齐后由 events 接口提供）
-  const [events, setEvents] = useState<TimelineEvent[]>([])
-  const [eventsLoading, setEventsLoading] = useState(false)
-  // 删除进行中：防止确认框重复提交
-  const [deleting, setDeleting] = useState(false)
-  // 拖拽过程状态：activeId 为拖动中卡片 id；overColumnKey + overValid
-  // 决定列高亮（合法=电光蓝、非法=警示红、无=不变）
+  // 拖拽过程状态：activeId 用于 DragOverlay 渲染克隆；overColumnKey + overValid
+  // 决定列高亮（合法=蓝、非法=红、无=不变）
   const [activeId, setActiveId] = useState<string | null>(null)
   const [overColumnKey, setOverColumnKey] = useState<string | null>(null)
   const [overValid, setOverValid] = useState(false)
+  // C 落定弹跳：拖拽成功落位的卡片 id，260ms 后复位（失败回滚不播动画）
+  const [justDroppedId, setJustDroppedId] = useState<string | null>(null)
+  const dropTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(
     null,
   )
   // 轻提示自动消失计时器：重复触发时重置，避免多条提示互相顶掉
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // 详情抽屉：selectedId 指向当前查看的卡片（卡片列表更新时自动同步）；
+  // 时间线在打开时通过适配层拉取（events 契约落地前为本地存储）
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [drawerEvents, setDrawerEvents] = useState<TimelineEvent[]>([])
+  const [eventsLoading, setEventsLoading] = useState(false)
+  const [deleting, setDeleting] = useState(false)
 
   // 拖拽传感器：指针（鼠标/触摸/笔）设 6px 激活距离防误触；
-  // 键盘传感器支持手柄聚焦后空格提起、方向键移动、空格放下
+  // 键盘传感器支持卡片聚焦后空格提起、方向键移动、空格放下
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor),
@@ -117,7 +140,7 @@ export default function BoardPage() {
   }, [])
 
   // 建卡提交：适配层新增 → reducer 生效 → 关闭弹窗 → 埋点。
-  // 契约对齐后 createApplication 失败会抛异常，弹窗保持打开并提示，不丢用户输入。
+  // createApplication 失败会抛异常，弹窗保持打开并提示，不丢用户输入。
   async function handleCreate(values: ApplicationFormValues) {
     try {
       const application = await createApplication(values)
@@ -134,73 +157,55 @@ export default function BoardPage() {
     }
   }
 
-  // 打开详情抽屉：先置加载态再记选中 id（加载态在事件处理器中设置，
-  // 避免 effect 体内同步 setState 触发 react-hooks/set-state-in-effect）
-  function handleOpenCard(application: Application) {
+  // ---------- 详情抽屉编排 ----------
+
+  // 点击卡片：打开抽屉并拉取环节时间线
+  function handleSelectCard(app: { id: string; status: string; updatedAt?: string }) {
+    setSelectedId(app.id)
     setEventsLoading(true)
-    setSelectedId(application.id)
+    fetchApplicationEvents({
+      id: app.id,
+      status: app.status as Parameters<typeof fetchApplicationEvents>[0]['status'],
+      updatedAt: app.updatedAt,
+    })
+      .then(setDrawerEvents)
+      .catch(() => setDrawerEvents([]))
+      .finally(() => setEventsLoading(false))
   }
 
-  // 关闭抽屉：清空选中与时间线缓存，保证下次打开不闪旧数据
-  function handleCloseDrawer() {
-    setSelectedId(null)
-    setEvents([])
-    setEventsLoading(false)
-  }
-
-  // 选中卡片变化时拉取环节时间线（倒序由适配层保证）。
-  // 仅异步回调中 setState；selectedId 为 null 时直接返回（此时抽屉已关）
-  useEffect(() => {
-    if (!selectedId) return
-    let cancelled = false
-    fetchApplicationEvents(selectedId)
-      .then((list) => {
-        if (!cancelled) setEvents(list)
-      })
-      .catch(() => {
-        if (!cancelled) showToast('时间线加载失败', 'error')
-      })
-      .finally(() => {
-        if (!cancelled) setEventsLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [selectedId])
-
-  // 保存笔记（乐观更新）：
-  // 先派发 UPDATE_NOTES 立即改本地列表 → 再调适配层 → 失败回滚旧值并提示。
+  // 笔记保存：乐观更新（先改列表再调适配层），失败回滚并提示
   function handleSaveNotes(id: string, notes: string) {
-    const previous = applications.find((app) => app.id === id)?.notes ?? ''
+    const previous = applications.find((app) => app.id === id)
+    if (!previous) return
     dispatch({ type: 'UPDATE_NOTES', id, notes })
-    saveApplicationNotes(id, notes)
-      .then(() => showToast('笔记已保存'))
-      .catch(() => {
-        dispatch({ type: 'UPDATE_NOTES', id, notes: previous })
-        showToast('保存失败，已还原', 'error')
-      })
+    saveApplicationNotes(id, notes).catch(() => {
+      dispatch({ type: 'UPDATE_NOTES', id, notes: previous.notes ?? '' })
+      showToast('笔记保存失败，已回滚', 'error')
+    })
   }
 
-  // 删除卡片：非乐观（有二次确认），适配层成功后移除并关闭抽屉
-  function handleDelete(id: string) {
+  // 删除投递：适配层（契约 DELETE 落地前本地生效）→ 派发 DELETE → 关抽屉
+  async function handleDeleteCard(id: string) {
     setDeleting(true)
-    deleteApplication(id)
-      .then(() => {
-        dispatch({ type: 'DELETE', id })
-        handleCloseDrawer()
-        showToast('投递卡片已删除')
-      })
-      .catch(() => showToast('删除失败，请稍后重试', 'error'))
-      .finally(() => setDeleting(false))
+    try {
+      await deleteApplication(id)
+      dispatch({ type: 'DELETE', id })
+      setSelectedId(null)
+      showToast('投递卡片已删除')
+    } catch {
+      showToast('删除失败，请稍后重试', 'error')
+    } finally {
+      setDeleting(false)
+    }
   }
 
-  // ---------- 拖拽编排（看板数据一致性，逻辑与旧版一致） ----------
+  // ---------- 拖拽编排（看板数据一致性） ----------
 
   function handleDragStart(event: DragStartEvent) {
     setActiveId(String(event.active.id))
   }
 
-  // 悬停过程实时校验落点合法性：决定列高亮（电光蓝=可放、警示红=不可放）
+  // 悬停过程实时校验落点合法性：决定列高亮（蓝=可放、红=不可放）
   function handleDragOver(event: DragOverEvent) {
     if (!event.over || !activeId) {
       setOverColumnKey(null)
@@ -256,6 +261,10 @@ export default function BoardPage() {
         dispatch({ type: 'ROLLBACK', id: app.id, previousStatus: from })
         showToast('状态流转失败，已回滚', 'error')
       })
+    // C 落定弹跳：立即播放（乐观更新已生效），重复落位时重置计时器
+    setJustDroppedId(app.id)
+    if (dropTimer.current) clearTimeout(dropTimer.current)
+    dropTimer.current = setTimeout(() => setJustDroppedId(null), 260)
   }
 
   function handleDragCancel() {
@@ -270,70 +279,54 @@ export default function BoardPage() {
     items: applications.filter((app) => col.statuses.includes(app.status)),
   }))
 
-  const totalCount = applications.length
+  // 拖拽克隆用的卡片（DragOverlay 渲染加深阴影的副本）
+  const activeApplication =
+    applications.find((app) => app.id === activeId) ?? null
 
-  // 页头统计：面试中（4 个面试态归并）/ Offer / 今日截止
-  const interviewCount = applications.filter((app) =>
-    ['interview_1', 'interview_2', 'interview_3', 'hr'].includes(app.status),
-  ).length
-  const offerCount = applications.filter(
-    (app) => app.status === 'offer',
-  ).length
-  const dueTodayCount = applications.filter(
-    (app) => daysUntilDeadline(app.deadline) === 0,
-  ).length
+  // 页底统计：共投 / 笔试中 / 面试中（4 个面试态归并）/ Offer
+  const stats = [
+    applications.length,
+    applications.filter((app) => app.status === 'written').length,
+    applications.filter((app) =>
+      ['interview_1', 'interview_2', 'interview_3', 'hr'].includes(app.status),
+    ).length,
+    applications.filter((app) => app.status === 'offer').length,
+  ]
 
   return (
-    <main className="relative min-h-svh overflow-x-hidden bg-[#05070e] text-[#e8ecf6] [--color-primary:#3d6bff]">
-      {/* 氛围光晕层（CSS）：深空底色 + 双侧辐射光，DOM 序在 3D 画布之前 */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 bg-[radial-gradient(60%_80%_at_15%_25%,rgba(61,107,255,0.16),transparent_60%),radial-gradient(50%_70%_at_88%_12%,rgba(117,230,237,0.09),transparent_60%),radial-gradient(70%_60%_at_50%_115%,rgba(61,107,255,0.12),transparent_65%)]"
-      />
-      {/* three.js 深空雷达背景（星域粒子 + 扫描盘 + 线框穹顶，鼠标视差） */}
-      <RadarScene />
+    <AppShell>
+      <div className="mx-auto w-full max-w-[1400px]">
+        {/* 面包屑 */}
+        <nav aria-label="面包屑" className="text-[12px] text-[#a5adbd]">
+          <Link
+            href="/"
+            className="transition-colors duration-150 hover:text-[#2b5cff]"
+          >
+            首页
+          </Link>
+          <span aria-hidden="true" className="mx-1.5">
+            /
+          </span>
+          <span className="text-[#5b6472]">投递看板</span>
+        </nav>
 
-      <div className="relative z-10 mx-auto w-full max-w-7xl px-4 py-10 sm:px-6">
-        {/* 页头：衬线大标题 + 活动统计 + 主操作 */}
-        <header className="mb-10 flex flex-wrap items-end justify-between gap-4">
+        {/* 页头：标题 + 副标题 + 主操作 */}
+        <header className="mt-2 flex flex-wrap items-end justify-between gap-4">
           <div>
-            <div className="mb-3 inline-flex items-center gap-2 text-[11.5px] font-medium tracking-[0.18em] text-[#75e6ed]">
-              <Radar size={14} aria-hidden="true" />
-              CAMPUS JOB RADAR
-            </div>
-            <h1
-              className="text-[32px] font-bold leading-tight tracking-[-0.01em] text-[#e8ecf6]"
-              style={{ fontFamily: 'var(--font-serif-sc), serif' }}
-            >
+            <h1 className="text-[26px] font-bold leading-tight text-[#1a2030]">
               投递看板
-              <span className="ml-3 bg-gradient-to-r from-[#3d6bff] to-[#75e6ed] bg-clip-text text-transparent">
-                · 深空雷达
-              </span>
             </h1>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[12px] tabular-nums text-[#8a93a8]">
-                共 <b className="font-semibold text-[#e8ecf6]">{totalCount}</b> 条投递
-              </span>
-              <span className="rounded-full border border-[#3d6bff]/30 bg-[#3d6bff]/10 px-3 py-1 text-[12px] tabular-nums text-[#9db9ff]">
-                面试中 {interviewCount}
-              </span>
-              <span className="rounded-full border border-[#34d399]/30 bg-[#34d399]/10 px-3 py-1 text-[12px] tabular-nums text-[#7ee2b8]">
-                Offer {offerCount}
-              </span>
-              {dueTodayCount > 0 && (
-                <span className="rounded-full border border-[#f5b04d]/40 bg-[#f5b04d]/10 px-3 py-1 text-[12px] tabular-nums text-[#f5b04d]">
-                  今日截止 {dueTodayCount}
-                </span>
-              )}
-            </div>
+            <p className="mt-1 text-[13px] text-[#8a93a8]">
+              管理和跟踪你的校招投递进度
+            </p>
           </div>
           <button
             type="button"
             onClick={() => setModalOpen(true)}
-            className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl bg-gradient-to-br from-[#2b5cff] via-[#3d6bff] to-[#6f96ff] px-5 text-[13.5px] font-semibold text-white shadow-[0_6px_24px_-6px_rgba(61,107,255,0.55)] transition-all duration-200 hover:shadow-[0_8px_32px_-6px_rgba(61,107,255,0.7)] hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d6bff]/50 active:scale-[0.98]"
+            className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-lg bg-[#2b5cff] px-4 text-[13.5px] font-semibold text-white shadow-[0_6px_20px_-6px_rgba(43,92,255,0.55)] transition-all duration-200 hover:bg-[#1e4fe8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2b5cff]/50 active:scale-[0.98]"
           >
             <Plus size={15} aria-hidden="true" />
-            新建投递
+            新建卡片
           </button>
         </header>
 
@@ -344,9 +337,9 @@ export default function BoardPage() {
             <span className="ml-2 text-sm">正在加载投递数据…</span>
           </div>
         ) : (
-          /* 列容器：窄屏单列纵向堆叠，桌面 2/3 列、超宽 6 列，
-             保证 375px 无横向滚动（移动端验收标准）。
-             拖拽上下文包裹整个网格：卡片跨列流转在此编排 */
+          /* 列容器：窄屏单列纵向堆叠，桌面 2/3 列、超宽 6 列。
+             拖拽上下文包裹整个网格：卡片跨列流转在此编排；
+             DragOverlay 渲染拖动中卡片的克隆（加深阴影提示可落位） */
           <DndContext
             sensors={sensors}
             onDragStart={handleDragStart}
@@ -354,9 +347,9 @@ export default function BoardPage() {
             onDragEnd={handleDragEnd}
             onDragCancel={handleDragCancel}
           >
-            <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
+            <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
               {columns.map((col) => {
-                // 仅拖动中的卡片所在指针悬停的列需要高亮；合法/非法由状态机判定
+                // 仅拖动中卡片悬停的列需要高亮；合法/非法由状态机判定
                 const dropHighlight: DropHighlight =
                   activeId === null
                     ? 'none'
@@ -369,54 +362,91 @@ export default function BoardPage() {
                   <BoardColumn
                     key={col.key}
                     column={col}
-                    accent={COLUMN_ACCENTS[col.key]}
                     applications={col.items}
-                    onCardOpen={handleOpenCard}
                     dropHighlight={dropHighlight}
+                    droppingId={justDroppedId}
+                    onSelectCard={handleSelectCard}
                   />
                 )
               })}
             </div>
+
+            {/* 拖拽克隆：跟随指针，C 摇摆动画（keyframes 内含微倾/微放大）
+                + 加深阴影提示可落位（reduced-motion 下自动静止） */}
+            <DragOverlay dropAnimation={null}>
+              {activeApplication && (
+                <CardFace
+                  application={activeApplication}
+                  className="board-wobble shadow-[0_24px_48px_-12px_rgba(16,24,40,0.4)] ring-2 ring-[#2b5cff]/30"
+                />
+              )}
+            </DragOverlay>
           </DndContext>
         )}
+
+        {/* 底部统计：共投 / 笔试中 / 面试中 / Offer */}
+        <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {STAT_CARDS.map((stat, index) => (
+            <div
+              key={stat.label}
+              className="flex items-center gap-3.5 rounded-xl border border-[#eef0f4] bg-white p-4 shadow-[0_1px_3px_rgba(16,24,40,0.06)]"
+            >
+              <span
+                aria-hidden="true"
+                className={`flex size-11 shrink-0 items-center justify-center rounded-lg ${stat.iconClassName}`}
+              >
+                <stat.icon size={20} />
+              </span>
+              <div className="min-w-0">
+                <p className="text-[12px] text-[#8a93a8]">{stat.label}</p>
+                <p className="text-[22px] font-bold leading-tight tabular-nums text-[#1a2030]">
+                  {stats[index]}
+                </p>
+                <p className="text-[11px] text-[#1ea35c]">
+                  较上周 +{WEEKLY_DELTAS[index]}
+                </p>
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
 
-      {/* 新建投递弹窗 */}
+      {/* 新建卡片弹窗 */}
       <CreateApplicationModal
         open={modalOpen}
         onOpenChange={setModalOpen}
         onSubmit={handleCreate}
       />
 
-      {/* 卡片详情抽屉 */}
+      {/* 卡片详情抽屉：完整字段 + 笔记编辑 + 环节时间线 + 删除二次确认 */}
       <ApplicationDrawer
-        application={selected}
+        application={
+          applications.find((app) => app.id === selectedId) ?? null
+        }
         onOpenChange={(open) => {
-          if (!open) handleCloseDrawer()
+          if (!open) setSelectedId(null)
         }}
         onSaveNotes={handleSaveNotes}
-        onDelete={handleDelete}
-        events={events}
+        onDelete={handleDeleteCard}
+        events={drawerEvents}
         eventsLoading={eventsLoading}
         deleting={deleting}
       />
 
-      {/* 轻提示：底部居中深色玻璃胶囊，读屏可感知 */}
+      {/* 轻提示：底部居中白色胶囊，读屏可感知 */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 rounded-full border border-white/12 bg-[#0b0f1a]/90 px-4 py-2 text-[13px] shadow-[0_8px_32px_-8px_rgba(0,0,0,0.6)] backdrop-blur-md"
+          className="fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 rounded-full border border-[#eef0f4] bg-white px-4 py-2 text-[13px] shadow-[0_8px_32px_-8px_rgba(16,24,40,0.25)]"
         >
           <span
-            className={
-              toast.tone === 'error' ? 'text-[#ff6b6b]' : 'text-[#e8ecf6]'
-            }
+            className={toast.tone === 'error' ? 'text-[#e5484d]' : 'text-[#1f2533]'}
           >
             {toast.message}
           </span>
         </div>
       )}
-    </main>
+    </AppShell>
   )
 }
