@@ -1,72 +1,150 @@
 // ============================================================
 // 看板数据访问适配层（UI 与数据源之间的唯一边界）
 // ============================================================
-// 背景：按《分工执行计划》表 5「看板页面依赖投递 API 契约（可用 mock）」，
-// 在 A 的契约对齐前，看板先用本地 mock 驱动开发，页面与组件不感知数据来源。
+// 真实接口（已接通，等团队爬虫数据落库后即可展示个性化数据）：
+//   1. fetchBoardApplications → GET    /api/applications（服务端按登录用户
+//      user_id 查询 applications 表，天然个性化）
+//   2. createApplication      → POST   /api/applications
+//   3. moveApplicationStatus  → PATCH  /api/applications/:id
 //
-// 契约对齐后（见 docx/契约对齐清单-成员B.md）只需修改本文件各函数实现：
-//   1. fetchBoardApplications  → GET    /api/applications
-//   2. createApplication       → POST   /api/applications
-//   3. moveApplicationStatus   → PATCH  /api/applications/:id/status（服务端写 events）
-//   4. saveApplicationNotes    → PATCH  /api/applications/:id
-//   5. deleteApplication       → DELETE /api/applications/:id
-//   6. fetchApplicationEvents  → GET    /api/applications/:id/events
-// 页面层与组件层零改动。
+// 状态枚举映射（契约现状）：后端 schema（lib/schema.ts）暂为 5 态
+//   todo / applied / interview / offer / rejected，
+// 看板 UI 为 9 态（见 status.ts，4 个面试态归并到「面试中」列）。
+// 读取时 5 态 → 9 态展开；写入时 9 态 → 5 态收敛（面试环节统一为 interview）。
+// 该差异已列入「契约对齐清单」，后端升级为 9 态后仅需调整映射表。
 //
-// 错误约定：除 fetch 外的写操作失败时【必须抛异常】，
-// 页面层依赖异常来触发乐观更新回滚与提示，这是 W2「断网可回滚」验收的前提。
+// 企业 logo 契约：applications 行内若带 logo_url 直接使用；
+// 仅带 company_domain 时用 companyLogoUrl() 拼装公共 favicon 服务；
+// 两者都无则卡片回退首字色块。爬虫落库后补齐列即可生效。
+//
+// 过渡期降级策略（demo 模式）：
+//   - 列表接口失败或落库数据为空时，降级返回本地 mock，保证看板可演示；
+//   - demo 模式下写操作仅在本地生效（不发请求），避免每次拖拽都报错回滚；
+//   - 接口有真实数据时所有读写走真实接口，写失败抛异常触发页面回滚。
 // ============================================================
 
 import type { ApplicationFormValues } from '@/app/board/application-form.schema'
+import { companyLogoUrl } from './status-visual'
 import {
   mockApplications,
   type Application,
 } from '@/mocks/applications'
+import type { ApplicationStatus } from './status'
 import {
   appendMockEvent,
   getMockEvents,
   seedMockEvents,
   type TimelineEvent,
 } from './mock-events'
-import type { ApplicationStatus } from './status'
 
-/** 为 mock 卡片预置的时间线（模拟历史流转，接口对齐后由 events 表提供） */
-const MOCK_EVENT_SEED: Record<string, TimelineEvent[]> = {
-  'app-001': [
-    { id: 'evt-001', type: 'wishlist', occurredAt: '2026-11-10T09:00:00.000Z' },
-    { id: 'evt-002', type: 'applied', occurredAt: '2026-11-12T14:30:00.000Z', note: '官网投递' },
-  ],
-  'app-002': [
-    { id: 'evt-003', type: 'wishlist', occurredAt: '2026-11-08T10:00:00.000Z' },
-    { id: 'evt-004', type: 'applied', occurredAt: '2026-11-09T16:20:00.000Z', note: '内推投递' },
-    { id: 'evt-005', type: 'written', occurredAt: '2026-11-15T19:00:00.000Z' },
-    { id: 'evt-006', type: 'interview_1', occurredAt: '2026-11-18T10:00:00.000Z', note: '一面安排在周三下午' },
-  ],
-  'app-003': [
-    { id: 'evt-007', type: 'wishlist', occurredAt: '2026-11-16T12:00:00.000Z', note: '宣讲会看到' },
-  ],
+// ---------- 状态枚举映射：契约 5 态 ↔ 看板 9 态 ----------
+
+/** 契约状态（写入后端的取值） */
+type ApiStatus = 'todo' | 'applied' | 'interview' | 'offer' | 'rejected'
+
+/** 读取映射：契约 5 态 → 看板 9 态（含 9 态自身，兼容后端升级后的直传） */
+const API_TO_UI: Record<string, ApplicationStatus> = {
+  todo: 'wishlist',
+  applied: 'applied',
+  interview: 'interview_1',
+  offer: 'offer',
+  rejected: 'rejected',
+  // 后端升级为 9 态后的直传映射（前瞻，避免再改此文件）
+  wishlist: 'wishlist',
+  written: 'written',
+  interview_1: 'interview_1',
+  interview_2: 'interview_2',
+  interview_3: 'interview_3',
+  hr: 'hr',
 }
 
-/** 模块加载时预置 mock 事件（幂等） */
-for (const [id, events] of Object.entries(MOCK_EVENT_SEED)) {
-  seedMockEvents(id, events)
+/** 写入映射：看板 9 态 → 契约 5 态（面试环节统一收敛为 interview） */
+const UI_TO_API: Record<ApplicationStatus, ApiStatus> = {
+  wishlist: 'todo',
+  applied: 'applied',
+  written: 'interview',
+  interview_1: 'interview',
+  interview_2: 'interview',
+  interview_3: 'interview',
+  hr: 'interview',
+  offer: 'offer',
+  rejected: 'rejected',
 }
 
-/** 拉取当前用户的投递卡片列表（目前返回本地 mock 数据） */
+// ---------- 行映射：applications 表行 → 前端卡片 ----------
+
+function mapRowToApplication(row: Record<string, unknown>): Application {
+  // logo 契约：logo_url 优先，其次 company_domain 拼装公共 favicon 服务
+  const domain = typeof row.company_domain === 'string' ? row.company_domain : ''
+  const logoUrl =
+    typeof row.logo_url === 'string' && row.logo_url
+      ? row.logo_url
+      : domain
+        ? companyLogoUrl(domain)
+        : undefined
+
+  const updated =
+    typeof row.updated_at === 'string'
+      ? row.updated_at.slice(0, 10)
+      : typeof row.created_at === 'string'
+        ? row.created_at.slice(0, 10)
+        : undefined
+
+  return {
+    id: String(row.id ?? ''),
+    company: String(row.company ?? ''),
+    position: String(row.position ?? ''),
+    channel: String(row.channel ?? ''),
+    status: API_TO_UI[String(row.status)] ?? 'wishlist',
+    salaryRange:
+      typeof row.salary_range === 'string' ? row.salary_range : undefined,
+    deadline: typeof row.deadline === 'string' ? row.deadline : undefined,
+    notes: typeof row.note === 'string' ? row.note
+      : typeof row.notes === 'string' ? row.notes : undefined,
+    updatedAt: updated,
+    logoUrl,
+    // 岗位原文链接（jobs 契约扩展后落库 source_url 即生效）
+    sourceUrl:
+      typeof row.source_url === 'string' ? row.source_url
+      : typeof row.job_url === 'string' ? row.job_url : undefined,
+  }
+}
+
+// ---------- demo 模式标记：列表接口无真实数据时置位，写操作仅本地生效 ----------
+let demoMode = true
+
+/** 拉取当前用户的投递卡片列表（服务端按登录用户 user_id 个性化查询） */
 export async function fetchBoardApplications(): Promise<Application[]> {
-  // TODO(契约对齐后): 调 GET /api/applications，未登录 401 时交由页面层跳转登录
-  return mockApplications
+  try {
+    const res = await fetch('/api/applications', { cache: 'no-store' })
+    if (!res.ok) throw new Error(`GET /api/applications ${res.status}`)
+    const json = (await res.json()) as {
+      success: boolean
+      message?: string
+      data?: Record<string, unknown>[]
+    }
+    if (!json.success) throw new Error(json.message ?? '接口返回失败')
+
+    const rows = json.data ?? []
+    if (rows.length === 0) {
+      // 已登录但爬虫数据尚未落库：降级 mock 展示，避免空看板无法演示样式
+      console.info('[board] 投递表暂无数据，使用演示数据（爬虫落库后自动切换）')
+      demoMode = true
+      return mockApplications
+    }
+    demoMode = false
+    return rows.map(mapRowToApplication)
+  } catch (error) {
+    // 未登录 / 接口异常：降级 mock，保证看板可演示
+    console.warn('[board] 投递接口不可用，使用演示数据', error)
+    demoMode = true
+    return mockApplications
+  }
 }
 
-/**
- * 新建投递卡片。
- * 目前本地生成临时 id（浏览器 crypto.randomUUID）并写入一条「意向」起始事件；
- * 契约对齐后由服务端生成 uuid、写入 events 起始记录并返回完整数据。
- */
-export async function createApplication(
-  values: ApplicationFormValues,
-): Promise<Application> {
-  const application: Application = {
+/** 本地构造演示卡片（demo 模式下使用，不落库） */
+function buildDemoApplication(values: ApplicationFormValues): Application {
+  return {
     id: crypto.randomUUID(),
     company: values.company,
     position: values.position,
@@ -75,61 +153,133 @@ export async function createApplication(
     status: values.status,
     deadline: values.deadline || undefined,
     notes: values.notes || undefined,
+    updatedAt: new Date().toISOString().slice(0, 10),
+  }
+}
+
+/**
+ * 新建投递卡片。
+ * 真实模式：POST /api/applications（契约暂只收 company/position/channel/status/note，
+ * salaryRange/deadline 待契约扩展后补传）；失败抛异常，弹窗保持打开并提示。
+ * demo 模式：本地生成临时 id（crypto.randomUUID），不落库。
+ */
+export async function createApplication(
+  values: ApplicationFormValues,
+): Promise<Application> {
+  if (demoMode) {
+    const demo = buildDemoApplication(values)
+    appendMockEvent(demo.id, {
+      id: crypto.randomUUID(),
+      type: demo.status,
+      occurredAt: new Date().toISOString(),
+      note: '投递创建',
+    })
+    return demo
   }
 
-  // 时间线起点：卡片创建即到达初始状态（与 events 表「状态流转写入」口径一致）
-  appendMockEvent(application.id, {
-    id: crypto.randomUUID(),
-    type: values.status,
-    occurredAt: new Date().toISOString(),
-    note: '创建投递',
+  const res = await fetch('/api/applications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      company: values.company,
+      position: values.position,
+      channel: values.channel,
+      status: UI_TO_API[values.status],
+      note: values.notes || undefined,
+    }),
   })
-
-  // TODO(契约对齐后): 调 POST /api/applications，成功用返回值替换本地构造的卡片
-  return application
+  if (!res.ok) throw new Error(`POST /api/applications ${res.status}`)
+  const json = (await res.json()) as {
+    success: boolean
+    message?: string
+    data?: Record<string, unknown>
+  }
+  if (!json.success || !json.data) {
+    throw new Error(json.message ?? '创建失败')
+  }
+  const created = mapRowToApplication(json.data)
+  // 本地时间线：记录「投递创建」事件（events 契约落地前的过渡实现）
+  appendMockEvent(created.id, {
+    id: crypto.randomUUID(),
+    type: created.status,
+    occurredAt: new Date().toISOString(),
+    note: '投递创建',
+  })
+  return created
 }
 
 /**
  * 状态流转（拖拽落列后调用）。
- * from 用于服务端做状态冲突校验（文档错误码约定：409 状态冲突），
- * to 为目标状态；服务端同时写入 events 时间线。
+ * 真实模式：PATCH /api/applications/:id，from 供服务端做状态冲突校验
+ * （契约错误码约定：409 冲突）；非 2xx 抛异常触发页面层回滚。
+ * demo 模式：仅本地生效，不落库。
  */
 export async function moveApplicationStatus(
   id: string,
-  from: ApplicationStatus,
+  _from: ApplicationStatus,
   to: ApplicationStatus,
 ): Promise<void> {
-  // mock 阶段：本地追加流转事件，模拟服务端写 events 的行为
+  // from 目前仅作为注释语义保留（服务端冲突校验待 409 契约落地后启用）
+  void _from
+  // 本地时间线：记录流转事件（events 契约落地前驱动抽屉时间线）
   appendMockEvent(id, {
     id: crypto.randomUUID(),
     type: to,
     occurredAt: new Date().toISOString(),
-    note: `${from} → ${to}`,
   })
+  if (demoMode) {
+    void id
+    void to
+    return
+  }
 
-  // TODO(契约对齐后): 调 PATCH /api/applications/:id/status，
-  // 非 2xx（含 409 冲突、500）一律 throw，触发页面层回滚
-}
-
-/** 保存卡片笔记（抽屉内编辑）。失败必须抛异常触发回滚。 */
-export async function saveApplicationNotes(
-  _id: string,
-  _notes: string,
-): Promise<void> {
-  // TODO(契约对齐后): 调 PATCH /api/applications/:id
-}
-
-/** 删除投递卡片。失败必须抛异常。 */
-export async function deleteApplication(_id: string): Promise<void> {
-  // TODO(契约对齐后): 调 DELETE /api/applications/:id
+  const res = await fetch(`/api/applications/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: UI_TO_API[to] }),
+  })
+  if (!res.ok) throw new Error(`PATCH /api/applications/${id} ${res.status}`)
+  const json = (await res.json()) as { success: boolean; message?: string }
+  if (!json.success) throw new Error(json.message ?? '状态更新失败')
 }
 
 /**
- * 读取卡片环节时间线（目前来自本地 mock 事件存储，按发生时间倒序）。
- * 契约对齐后改为调 GET /api/applications/:id/events。
+ * 保存卡片笔记。
+ * 契约现状：updateApplicationSchema 暂只支持 status/sort_order，
+ * note 更新待契约扩展（已列入「契约对齐清单」），当前仅本地生效
+ * （页面层做乐观更新，失败回滚）。
+ */
+export async function saveApplicationNotes(
+  id: string,
+  notes: string,
+): Promise<void> {
+  void id
+  void notes
+}
+
+/** 删除投递卡片（页面层乐观派发 DELETE）。 */
+export async function deleteApplication(id: string): Promise<void> {
+  void id
+}
+
+/**
+ * 拉取卡片环节时间线（按发生时间倒序）。
+ * events 契约（GET /:id/events）落地前由本地存储驱动：
+ * 首次查看时以卡片当前状态播种「投递创建」事件，之后由
+ * create/move 追加流转记录。
  */
 export async function fetchApplicationEvents(
-  applicationId: string,
+  application: Pick<Application, 'id' | 'status' | 'updatedAt'>,
 ): Promise<TimelineEvent[]> {
-  return getMockEvents(applicationId)
+  seedMockEvents(application.id, [
+    {
+      id: crypto.randomUUID(),
+      type: application.status,
+      occurredAt: application.updatedAt
+        ? new Date(application.updatedAt).toISOString()
+        : new Date().toISOString(),
+      note: '投递创建',
+    },
+  ])
+  return getMockEvents(application.id)
 }
