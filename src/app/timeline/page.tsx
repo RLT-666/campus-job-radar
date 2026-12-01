@@ -5,13 +5,14 @@ import { Lock } from "lucide-react";
 import { GlassLink } from "@/components/hero/GlassLink";
 
 export const metadata: Metadata = {
-  title: "岗位发现 · 校招雷达",
+  title: "校招时间线 · 校招雷达",
   description:
-    "校招雷达的岗位发现页：公开浏览岗位与截止时间，登录后可收藏、投递并在看板中跟踪进度。",
+    "校招雷达的校招时间线页：公开浏览岗位与截止时间，登录后可收藏、投递并在看板中跟踪进度。",
 };
 
 // 分工说明：把“公开发现 → 登录后操作 → 看板跟踪”三段职责写在页面上，
-// 避免访客把 /cjr 与需要登录的 /board 混为一谈。
+// 避免访客把 /timeline 与需要登录的 /board 混为一谈。
+// 路由命名依据官方开发文档：校招时间线 → /timeline（原 /cjr 已重定向）。
 const ACCESS_STEPS = [
   {
     index: "01",
@@ -30,7 +31,7 @@ const ACCESS_STEPS = [
   },
 ] as const;
 
-export default function CjrPage() {
+export default function TimelinePage() {
   return (
     <main className="relative isolate min-h-svh overflow-hidden bg-hero-ink font-hero text-hero-primary">
       <div
@@ -56,7 +57,7 @@ export default function CjrPage() {
         </header>
 
         <section
-          aria-labelledby="cjr-title"
+          aria-labelledby="timeline-title"
           className="flex flex-1 flex-col justify-center py-14 sm:py-16"
         >
           <p className="flex items-center gap-3 font-mono text-[10px] tracking-[0.15em] text-hero-secondary sm:text-[11px]">
@@ -65,14 +66,14 @@ export default function CjrPage() {
           </p>
 
           <h1
-            id="cjr-title"
+            id="timeline-title"
             className="mt-6 max-w-[22ch] text-4xl font-medium leading-[1.05] tracking-[-0.04em] sm:mt-8 sm:text-5xl lg:text-6xl"
           >
             岗位信号，正在接入。
           </h1>
 
           <p className="mt-6 max-w-[40rem] text-[15px] leading-7 text-hero-secondary sm:text-base sm:leading-8">
-            这里是校招雷达的岗位发现页。公开浏览不需要登录；收藏、投递与进度跟踪需要成员账号。
+            这里是校招雷达的校招时间线页。公开浏览不需要登录；收藏、投递与进度跟踪需要成员账号。
           </p>
 
           <div className="mt-10 grid gap-4 md:grid-cols-3">
@@ -93,7 +94,7 @@ export default function CjrPage() {
           </div>
 
           <div className="mt-10 flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
-            <GlassLink href="/login?next=/cjr" intent="primary">
+            <GlassLink href="/login?next=/timeline" intent="primary">
               登录以收藏与投递
             </GlassLink>
             <GlassLink href="/board" intent="secondary">

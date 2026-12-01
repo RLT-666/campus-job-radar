@@ -49,12 +49,21 @@ export async function signInWithPassword(email: string, password: string): Promi
 /**
  * 邮箱 + 密码注册。
  * needsEmailConfirm 为 true 时表示邮箱确认未关闭，会话尚未建立，需先确认邮件。
+ * metadata：随用户写入 Supabase（auth.users 的 user_metadata），
+ * 当前承载注册表单的用户名（username）与手机号（phone）。
+ * 键名与队友的数据库触发器契约对齐：触发器从 raw_user_meta_data
+ * 抽取 username / phone 自动写入 profiles 表。
  */
 export async function signUpWithPassword(
   email: string,
   password: string,
+  metadata?: { username?: string; phone?: string },
 ): Promise<{ needsEmailConfirm: boolean }> {
-  const { data, error } = await getClient().auth.signUp({ email, password })
+  const { data, error } = await getClient().auth.signUp({
+    email,
+    password,
+    options: metadata ? { data: metadata } : undefined,
+  })
   if (error) throw new AuthError(mapAuthError(error))
   return { needsEmailConfirm: !data.session }
 }
@@ -79,4 +88,24 @@ export async function sendEmailCode(
 export async function verifyEmailCode(email: string, token: string): Promise<void> {
   const { error } = await getClient().auth.verifyOtp({ email, token, type: 'email' })
   if (error) throw new AuthError(mapAuthError(error))
+}
+
+/**
+ * 注册 / 登录成功后同步业务资料到 profiles 表（POST /api/auth/profile）。
+ * fail-soft：同步失败只告警不抛错，绝不阻断登录流程；
+ * 表尚未创建（迁移未执行）时会在控制台提示。
+ */
+export async function syncProfile(profile: { username?: string; phone?: string } = {}): Promise<void> {
+  try {
+    const res = await fetch('/api/auth/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(profile),
+    })
+    if (!res.ok) {
+      console.warn('[auth] profiles 同步未成功（不影响登录）：', res.status)
+    }
+  } catch (error) {
+    console.warn('[auth] profiles 同步失败（不影响登录）', error)
+  }
 }

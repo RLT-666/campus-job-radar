@@ -8,6 +8,7 @@
 //   AppShell（左侧导航 + 顶部搜索栏）
 //     ├─ 面包屑：首页 / 投递看板
 //     ├─ 页头：标题 + 副标题 + 「新建卡片」主操作
+//     ├─ 总览统计卡（顶部）：与概览页共用 StatCardsRow（统一口径）
 //     ├─ 六列看板：意向 / 已投递 / 笔试测评 / 面试中（4 个面试态归并）/ Offer / 未通过
 //     ├─ 卡片详情抽屉：点击卡片打开（笔记编辑 / 环节时间线 / 删除二次确认）
 //     └─ 底部统计：共投 / 笔试中 / 面试中 / Offer（含较上周变化）
@@ -17,7 +18,7 @@
 // ============================================================
 'use client'
 
-import { useEffect, useReducer, useRef, useState } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import Link from 'next/link'
 import {
   DndContext,
@@ -31,13 +32,8 @@ import {
   type DragStartEvent,
 } from '@dnd-kit/core'
 import {
-  ClipboardPen,
-  FileText,
-  Gift,
   Loader2,
   Plus,
-  Users,
-  type LucideIcon,
 } from 'lucide-react'
 
 import { AppShell } from '@/components/board/AppShell'
@@ -45,6 +41,10 @@ import { BoardColumn, type DropHighlight } from '@/components/board/BoardColumn'
 import { CardFace } from '@/components/board/ApplicationCard'
 import { ApplicationDrawer } from '@/components/board/ApplicationDrawer'
 import { CreateApplicationModal } from '@/components/board/CreateApplicationModal'
+import {
+  deriveApplicationStats,
+  StatCardsRow,
+} from '@/components/stats/stat-cards'
 import {
   createApplication,
   deleteApplication,
@@ -65,23 +65,6 @@ import type { ApplicationFormValues } from './application-form.schema'
 
 /** 轻提示语气：成功用中性色，失败用警示红 */
 type ToastTone = 'success' | 'error'
-
-/** 底部统计卡配置：图标 + 配色（与设计图一致） */
-interface StatCardConfig {
-  label: string
-  icon: LucideIcon
-  iconClassName: string
-}
-
-const STAT_CARDS: StatCardConfig[] = [
-  { label: '共投', icon: FileText, iconClassName: 'bg-[#eef3fe] text-[#2b5cff]' },
-  { label: '笔试中', icon: ClipboardPen, iconClassName: 'bg-[#f1edfd] text-[#7c5cd6]' },
-  { label: '面试中', icon: Users, iconClassName: 'bg-[#fff3e6] text-[#ef8f1f]' },
-  { label: 'Offer', icon: Gift, iconClassName: 'bg-[#e6f6ee] text-[#1ea35c]' },
-]
-
-/** 较上周变化（mock 静态数据，历史统计接口就绪后替换） */
-const WEEKLY_DELTAS = [3, 2, 1, 1] as const
 
 export default function BoardPage() {
   // 看板卡片列表：唯一状态源，全部变更走 reducer（乐观更新/回滚的载体）
@@ -283,15 +266,8 @@ export default function BoardPage() {
   const activeApplication =
     applications.find((app) => app.id === activeId) ?? null
 
-  // 页底统计：共投 / 笔试中 / 面试中（4 个面试态归并）/ Offer
-  const stats = [
-    applications.length,
-    applications.filter((app) => app.status === 'written').length,
-    applications.filter((app) =>
-      ['interview_1', 'interview_2', 'interview_3', 'hr'].includes(app.status),
-    ).length,
-    applications.filter((app) => app.status === 'offer').length,
-  ]
+  // 顶部总览统计：与仪表盘概览页共用同一派生口径（deriveApplicationStats）
+  const appStats = useMemo(() => deriveApplicationStats(applications), [applications])
 
   return (
     <AppShell>
@@ -329,6 +305,12 @@ export default function BoardPage() {
             新建卡片
           </button>
         </header>
+
+        {/* 总览统计卡（顶部展示）：与仪表盘概览页共用 StatCardsRow，
+            字段/样式/口径/更新逻辑完全一致，可直换统计接口数据 */}
+        <div className="mt-4">
+          <StatCardsRow stats={appStats} loading={loading} />
+        </div>
 
         {/* 加载态：骨架占位，避免内容闪跳 */}
         {loading ? (
@@ -383,32 +365,6 @@ export default function BoardPage() {
             </DragOverlay>
           </DndContext>
         )}
-
-        {/* 底部统计：共投 / 笔试中 / 面试中 / Offer */}
-        <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {STAT_CARDS.map((stat, index) => (
-            <div
-              key={stat.label}
-              className="flex items-center gap-3.5 rounded-xl border border-[#eef0f4] bg-white p-4 shadow-[0_1px_3px_rgba(16,24,40,0.06)]"
-            >
-              <span
-                aria-hidden="true"
-                className={`flex size-11 shrink-0 items-center justify-center rounded-lg ${stat.iconClassName}`}
-              >
-                <stat.icon size={20} />
-              </span>
-              <div className="min-w-0">
-                <p className="text-[12px] text-[#8a93a8]">{stat.label}</p>
-                <p className="text-[22px] font-bold leading-tight tabular-nums text-[#1a2030]">
-                  {stats[index]}
-                </p>
-                <p className="text-[11px] text-[#1ea35c]">
-                  较上周 +{WEEKLY_DELTAS[index]}
-                </p>
-              </div>
-            </div>
-          ))}
-        </div>
       </div>
 
       {/* 新建卡片弹窗 */}

@@ -9,7 +9,7 @@ export const heroContent = {
   description:
     "Discover roles, research paths, and early teams aligned with where you want to go—not just the keywords you already know.",
   actions: [
-    { label: "Find your signal", href: "/cjr", intent: "primary" as const },
+    { label: "Find your signal", href: "/timeline", intent: "primary" as const },
     { label: "Member access", href: "/login", intent: "secondary" as const },
   ],
   meta: {
