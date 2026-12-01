@@ -36,8 +36,8 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { label: '仪表盘概览', icon: LayoutDashboard },
-  { label: '校招时间线', icon: CalendarClock },
+  { label: '仪表盘概览', icon: LayoutDashboard, href: '/dashboard' },
+  { label: '校招时间线', icon: CalendarClock, href: '/timeline' },
   { label: '投递看板', icon: SquareKanban, href: '/board' },
   { label: '公司跟踪', icon: Building },
   { label: '面试日程', icon: CalendarDays },

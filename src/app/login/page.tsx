@@ -1,8 +1,8 @@
 'use client'
 
-import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import dynamic from 'next/dynamic'
-import { useSearchParams } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import {
   AlertCircle,
   ArrowRight,
@@ -10,10 +10,23 @@ import {
   CalendarCheck2,
   CheckCircle2,
   Database,
+  Eye,
+  EyeOff,
   Loader2,
+  Lock,
+  Phone,
+  ShieldCheck,
+  User,
 } from 'lucide-react'
 
-import { sendEmailCode } from '@/lib/auth/client'
+import {
+  sendEmailCode,
+  signInWithPassword,
+  signUpWithPassword,
+  syncProfile,
+  verifyEmailCode,
+} from '@/lib/auth/client'
+import { EMAIL_RE, validateRegisterInput } from '@/lib/auth/validation'
 import { cn } from '@/lib/utils'
 
 // 动效仅客户端加载：three 不进入首屏关键路径，静态 CSS/SVG 始终保留作回退
@@ -301,17 +314,155 @@ function TitleArt() {
   )
 }
 
-type Status = 'idle' | 'sending' | 'sent' | 'error'
+type Mode = 'link' | 'password' | 'register'
+type Status = 'idle' | 'busy' | 'sent' | 'error'
+
+/* 表单控件统一样式（与设计稿输入框一致），左侧图标、右侧可容纳显隐按钮 */
+const FIELD_CLASS =
+  'h-[46px] w-full rounded-xl border border-[#e3eaf5] bg-[#fbfcff] pl-11 pr-11 text-[13.5px] text-[#22314a] outline-none transition-all duration-200 placeholder:text-[#a6b3c5] hover:border-[#cdd9ec] focus:border-[#7aa2f7] focus:bg-white focus:ring-4 focus:ring-[#3b6cf5]/10 disabled:opacity-60 xl:h-[58px] xl:rounded-[14px] xl:pl-[52px] xl:pr-[52px] xl:text-[15px]'
+
+/* 主按钮统一样式（渐变胶囊，与设计稿一致） */
+const BUTTON_CLASS =
+  'mt-4 flex h-[46px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[linear-gradient(100deg,#4f82fb_0%,#3b6cf5_52%,#2f57ea_100%)] text-[14px] font-semibold tracking-[0.02em] text-white shadow-[0_14px_28px_-12px_rgba(59,108,245,0.75)] transition-all duration-200 hover:brightness-[1.04] hover:shadow-[0_16px_32px_-12px_rgba(59,108,245,0.85)] active:translate-y-px disabled:cursor-not-allowed disabled:opacity-70 xl:mt-6 xl:h-[58px] xl:text-[15.5px]'
+
+/* 登录/注册模式切换：分段胶囊控件 */
+const MODE_TABS: { id: Mode; label: string }[] = [
+  { id: 'link', label: '验证码登录' },
+  { id: 'password', label: '密码登录' },
+  { id: 'register', label: '注册账号' },
+]
+
+function ModeTabs({
+  mode,
+  onChange,
+  disabled,
+}: {
+  mode: Mode
+  onChange: (mode: Mode) => void
+  disabled?: boolean
+}) {
+  return (
+    <div
+      role="tablist"
+      aria-label="登录方式切换"
+      className="mx-auto mt-5 flex w-fit items-center gap-1 rounded-full bg-[#eef3fb] p-1"
+    >
+      {MODE_TABS.map((tab) => (
+        <button
+          key={tab.id}
+          type="button"
+          role="tab"
+          aria-selected={mode === tab.id}
+          disabled={disabled}
+          onClick={() => onChange(tab.id)}
+          className={cn(
+            'h-8 cursor-pointer rounded-full px-3.5 text-[12px] font-medium transition-all duration-200 disabled:cursor-not-allowed xl:px-4 xl:text-[12.5px]',
+            mode === tab.id
+              ? 'bg-white text-[#2f57ea] shadow-[0_6px_16px_-8px_rgba(59,108,245,0.5)]'
+              : 'text-[#7d8ba0] hover:text-[#4a6387]',
+          )}
+        >
+          {tab.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/* 统一表单输入：左侧图标 + 密码类型自带显隐切换 */
+interface FieldProps {
+  id: string
+  type: 'email' | 'tel' | 'text' | 'password'
+  autoComplete?: string
+  inputMode?: 'email' | 'tel' | 'text'
+  placeholder: string
+  value: string
+  disabled?: boolean
+  invalid?: boolean
+  describedBy?: string
+  onValueChange: (value: string) => void
+  icon: ReactNode
+}
+
+function Field({
+  id,
+  type,
+  autoComplete,
+  inputMode,
+  placeholder,
+  value,
+  disabled,
+  invalid,
+  describedBy,
+  onValueChange,
+  icon,
+}: FieldProps) {
+  const [visible, setVisible] = useState(false)
+  const isPassword = type === 'password'
+
+  return (
+    <div className="relative">
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[#a6b3c5]"
+      >
+        {icon}
+      </span>
+      <input
+        id={id}
+        name={id}
+        type={isPassword && visible ? 'text' : type}
+        autoComplete={autoComplete}
+        inputMode={inputMode}
+        placeholder={placeholder}
+        value={value}
+        disabled={disabled}
+        aria-invalid={invalid}
+        aria-describedby={describedBy}
+        onChange={(event) => onValueChange(event.target.value)}
+        className={FIELD_CLASS}
+      />
+      {isPassword && (
+        <button
+          type="button"
+          onClick={() => setVisible((v) => !v)}
+          aria-label={visible ? '隐藏密码' : '显示密码'}
+          className="absolute right-3 top-1/2 flex size-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-[#a6b3c5] transition-colors duration-150 hover:text-[#5b7799] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3b6cf5]/40"
+        >
+          {visible ? (
+            <EyeOff size={16} aria-hidden="true" />
+          ) : (
+            <Eye size={16} aria-hidden="true" />
+          )}
+        </button>
+      )}
+    </div>
+  )
+}
 
 function LoginPanel() {
+  const router = useRouter()
   const searchParams = useSearchParams()
   const inputRef = useRef<HTMLInputElement>(null)
+  const codeInputRef = useRef<HTMLInputElement>(null)
   // 登录链接回调失败时，回跳到本页并直接提示重新发送
   const linkError = searchParams.get('error') === 'link'
+  const [mode, setMode] = useState<Mode>('link')
   const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [username, setUsername] = useState('')
+  const [phone, setPhone] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
   const [status, setStatus] = useState<Status>(linkError ? 'error' : 'idle')
   const [message, setMessage] = useState(linkError ? '登录链接已失效，请重新填写邮箱发送。' : '')
   const [countdown, setCountdown] = useState(0)
+  // 验证码登录态：发送成功前验证码输入框保持禁用；60s 后自动失效
+  const [codeSent, setCodeSent] = useState(false)
+  const [codeExpired, setCodeExpired] = useState(false)
+  const [code, setCode] = useState('')
+  // 注册/登录成功后进入跳转态：立即给出「成功，正在跳转」反馈，
+  // 消除目标页加载期间按钮卡在「注册中…」的假死感
+  const [redirecting, setRedirecting] = useState(false)
 
   // 只允许站内绝对路径，避免 //evil.com 这类开放重定向
   const nextPath = useMemo(() => {
@@ -319,158 +470,546 @@ function LoginPanel() {
     return raw.startsWith('/') && !raw.startsWith('//') ? raw : '/board'
   }, [searchParams])
 
+  // 预取目标页 RSC 载荷，消除注册/登录成功后首跳的等待（dev 首访编译也受益）
   useEffect(() => {
-    if (countdown > 0) {
-      const timer = setTimeout(() => setCountdown((c) => c - 1), 1000)
-      return () => clearTimeout(timer)
+    router.prefetch(nextPath)
+  }, [nextPath, router])
+
+  useEffect(() => {
+    if (countdown <= 0) return
+    const timer = setTimeout(() => {
+      // 归零瞬间：验证码 60s 有效期窗口结束，自动失效并提示
+      // （setState 位于异步定时器回调中，非同步 effect 体）
+      if (countdown === 1 && codeSent) {
+        setCodeSent(false)
+        setCodeExpired(true)
+        setCode('')
+        setStatus('error')
+        setMessage('验证码已超时失效，请重新获取。')
+      }
+      setCountdown((c) => c - 1)
+    }, 1000)
+    return () => clearTimeout(timer)
+  }, [countdown, codeSent])
+
+  const busy = status === 'busy' || redirecting
+
+  function clearFeedback() {
+    if (status === 'error') {
+      setStatus('idle')
+      setMessage('')
     }
-  }, [countdown])
+  }
 
-  const sending = status === 'sending'
+  function switchMode(next: Mode) {
+    if (busy || next === mode) return
+    setMode(next)
+    setStatus('idle')
+    setMessage('')
+    // 切换登录方式时重置验证码登录态
+    setCodeSent(false)
+    setCodeExpired(false)
+    setCode('')
+    setCountdown(0)
+  }
 
-  async function send(emailValue: string) {
-    setStatus('sending')
+  // ---------- 验证码登录：发送（60s 频率限制 + 启用验证码输入） ----------
+  async function sendCode() {
+    if (busy || countdown > 0) return
+    const value = email.trim()
+    if (!EMAIL_RE.test(value)) {
+      setStatus('error')
+      setMessage('请先填写正确的邮箱地址，再获取验证码。')
+      return
+    }
+    setStatus('busy')
     setMessage('')
     try {
-      const redirectTo = `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextPath)}`
-      await sendEmailCode(emailValue, true, redirectTo)
-      setStatus('sent')
+      // shouldCreateUser：未注册邮箱顺带注册；验证码走 verifyOtp 校验
+      await sendEmailCode(value, true)
+      setStatus('idle')
+      setCodeSent(true)
+      setCodeExpired(false)
+      setCode('')
       setCountdown(60)
+      requestAnimationFrame(() => codeInputRef.current?.focus())
     } catch (error) {
       setStatus('error')
       setMessage(error instanceof Error ? error.message : '发送失败，请稍后重试。')
     }
   }
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  // ---------- 验证码登录：提交校验（含超时判定） ----------
+  async function handleCodeSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (sending) return
-
+    if (busy) return
     const value = email.trim()
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+    if (!EMAIL_RE.test(value)) {
       setStatus('error')
       setMessage('邮箱格式不对：请填写完整的邮箱地址，例如 name@example.com。')
       return
     }
-    void send(value)
-  }
-
-  function handleResend() {
-    if (countdown > 0 || sending) return
-    const value = email.trim()
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
-      setStatus('idle')
+    if (!codeSent) {
+      setStatus('error')
+      setMessage(
+        codeExpired ? '验证码已超时失效，请重新获取。' : '请先获取验证码。',
+      )
       return
     }
-    void send(value)
-  }
-
-  function reset() {
-    setStatus('idle')
+    if (!/^\d{6}$/.test(code)) {
+      setStatus('error')
+      setMessage('请输入邮件中的 6 位数字验证码。')
+      return
+    }
+    setStatus('busy')
     setMessage('')
-    requestAnimationFrame(() => inputRef.current?.focus())
+    try {
+      await verifyEmailCode(value, code)
+      // 登录成功：补写业务资料（profiles 表）
+      void syncProfile()
+      setRedirecting(true)
+      await router.push(nextPath)
+    } catch (error) {
+      setStatus('error')
+      setMessage(error instanceof Error ? error.message : '登录失败，请稍后重试。')
+    }
   }
 
-  if (status === 'sent') {
+  // ---------- 密码登录：邮箱 + 密码双重校验（后端 Supabase 验证） ----------
+  async function handlePasswordSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy) return
+    const value = email.trim()
+    if (!EMAIL_RE.test(value)) {
+      setStatus('error')
+      setMessage('邮箱格式不对：请填写完整的邮箱地址，例如 name@example.com。')
+      return
+    }
+    if (password.length < 6) {
+      setStatus('error')
+      setMessage('请输入密码（至少 6 位）。')
+      return
+    }
+    setStatus('busy')
+    setMessage('')
+    try {
+      await signInWithPassword(value, password)
+      // 登录成功：补写业务资料（profiles 表，confirm 开启的用户注册时未同步）
+      void syncProfile()
+      // push 自带服务端重渲染；不再叠加 router.refresh()（多一次全量往返，
+      // 是注册后跳转卡顿的组成因素之一）
+      setRedirecting(true)
+      await router.push(nextPath)
+    } catch (error) {
+      setStatus('error')
+      setMessage(error instanceof Error ? error.message : '登录失败，请稍后重试。')
+    }
+  }
+
+  // ---------- 注册：手机号 + 用户名 + 邮箱 + 密码（写入 Supabase） ----------
+  async function handleRegisterSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy) return
+    // 统一校验口径（lib/auth/validation，含手机号/强度/确认密码），首错即提示
+    const issue = validateRegisterInput({ username, phone, email, password, confirmPassword })
+    if (issue) {
+      setStatus('error')
+      setMessage(issue)
+      return
+    }
+    const name = username.trim()
+    const phoneValue = phone.trim()
+    const emailValue = email.trim()
+
+    setStatus('busy')
+    setMessage('')
+    try {
+      // 用户创建在 Supabase auth.users；用户名与手机号随 metadata 持久化
+      // （键名 username/phone 与队友的数据库触发器契约对齐）
+      const { needsEmailConfirm } = await signUpWithPassword(emailValue, password, {
+        username: name,
+        phone: phoneValue,
+      })
+      if (needsEmailConfirm) {
+        // 邮箱确认未关闭：先引导激活，再登录
+        setStatus('sent')
+        return
+      }
+      // 注册即建立会话（邮箱确认已关闭）：同步业务资料后自动登录并跳转
+      void syncProfile({ username: name, phone: phoneValue })
+      setRedirecting(true)
+      await router.push(nextPath)
+    } catch (error) {
+      setStatus('error')
+      setMessage(error instanceof Error ? error.message : '注册失败，请稍后重试。')
+    }
+  }
+
+  // ---------- 注册：待确认邮箱页 ----------
+  if (status === 'sent' && mode === 'register') {
     return (
       <div className="flex min-h-[252px] flex-col items-center justify-center text-center" role="status" aria-live="polite">
         <span className="flex size-14 items-center justify-center rounded-full bg-[linear-gradient(135deg,#6f9bff,#3b6cf5)] text-white shadow-[0_14px_30px_-12px_rgba(59,108,245,0.65)]">
           <CheckCircle2 size={26} strokeWidth={2} aria-hidden="true" />
         </span>
-        <h2 className="mt-5 text-[22px] font-bold tracking-[0.02em] text-[#25334a]">邮件已发送</h2>
-        <p className="mt-2 max-w-[18em] text-[12.5px] leading-6 text-[#8b99ae]">
-          登录链接已发送至
+        <h2 className="mt-5 text-[22px] font-bold tracking-[0.02em] text-[#25334a]">确认邮件已发送</h2>
+        <p className="mt-2 max-w-[19em] text-[12.5px] leading-6 text-[#8b99ae]">
+          账号已创建，确认链接已发送至
           <span className="mx-1 font-medium text-[#4a6387]">{email.trim()}</span>
-          ，请在 10 分钟内点击邮件中的链接完成登录。
+          。请点击邮件中的链接完成激活，激活后即可使用密码登录。
         </p>
         <button
           type="button"
-          onClick={handleResend}
-          disabled={countdown > 0 || sending}
-          className="mt-5 cursor-pointer text-[12px] font-medium text-[#3b6cf5] underline-offset-4 transition-colors hover:underline disabled:cursor-not-allowed disabled:text-[#a9b4c3] disabled:no-underline"
+          onClick={() => switchMode('password')}
+          className="mt-5 cursor-pointer text-[12px] font-medium text-[#3b6cf5] underline-offset-4 transition-colors hover:underline"
         >
-          {countdown > 0 ? `${countdown}s 后可重新发送` : '没收到？重新发送'}
-        </button>
-        <button
-          type="button"
-          onClick={reset}
-          className="mt-2 cursor-pointer text-[11.5px] text-[#9ca9ba] underline-offset-4 transition-colors hover:text-[#6d84a8] hover:underline"
-        >
-          更换邮箱
+          我已激活，去登录
         </button>
       </div>
     )
   }
 
+  const HEADING: Record<Mode, { title: string; subtitle: string }> = {
+    link: { title: '欢迎登录', subtitle: '使用邮箱发送登录链接' },
+    password: { title: '欢迎登录', subtitle: '使用邮箱 + 密码登录' },
+    register: { title: '创建账号', subtitle: '填写资料，开启校招雷达' },
+  }
+
   return (
     <div>
       <h2 className="text-center text-[23px] font-bold tracking-[0.03em] text-[#25334a] sm:text-[24px] xl:text-[32px]">
-        欢迎登录
+        {HEADING[mode].title}
       </h2>
       <p className="mt-2 text-center text-[12.5px] text-[#96a3b6] xl:mt-3 xl:text-[14px]">
-        使用邮箱发送登录链接
+        {HEADING[mode].subtitle}
       </p>
 
-      <form onSubmit={handleSubmit} noValidate className="mt-6 xl:mt-9">
-        <div className="relative">
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[#a6b3c5]"
-          >
-            <EnvelopeIcon className="size-4 xl:size-[18px]" />
-          </span>
-          <input
-            ref={inputRef}
+      <ModeTabs mode={mode} onChange={switchMode} disabled={busy} />
+
+      {/* 验证码登录：邮箱 → 发送验证码（60s 倒计时）→ 验证码输入 → 校验登录 */}
+      {mode === 'link' && (
+        <form onSubmit={handleCodeSubmit} noValidate className="mt-6 xl:mt-7">
+          {/* 邮箱输入（始终可编辑） */}
+          <div className="relative">
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[#a6b3c5]"
+            >
+              <EnvelopeIcon className="size-4 xl:size-[18px]" />
+            </span>
+            <input
+              ref={inputRef}
+              id="account"
+              name="account"
+              type="email"
+              autoComplete="email"
+              inputMode="email"
+              placeholder="name@example.com"
+              value={email}
+              disabled={busy}
+              aria-invalid={status === 'error'}
+              aria-describedby={message ? 'login-message' : undefined}
+              onChange={(event) => {
+                setEmail(event.target.value)
+                clearFeedback()
+              }}
+              className={FIELD_CLASS}
+            />
+          </div>
+
+          {/* 验证码输入：发送成功前禁用；右侧嵌入发送/倒计时按钮 */}
+          <div className="relative mt-3">
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[#a6b3c5]"
+            >
+              <ShieldCheck size={16} strokeWidth={1.6} aria-hidden="true" className="xl:size-[18px]" />
+            </span>
+            <input
+              ref={codeInputRef}
+              id="otp"
+              name="otp"
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={6}
+              placeholder={codeSent ? '请输入 6 位验证码' : '先获取验证码'}
+              value={code}
+              disabled={!codeSent || busy}
+              aria-invalid={status === 'error'}
+              aria-describedby={message ? 'login-message' : undefined}
+              onChange={(event) => {
+                setCode(event.target.value.replace(/\D/g, '').slice(0, 6))
+                clearFeedback()
+              }}
+              className="h-[46px] w-full rounded-xl border border-[#e3eaf5] bg-[#fbfcff] pl-11 pr-[112px] text-[13.5px] tracking-[0.14em] text-[#22314a] outline-none transition-all duration-200 placeholder:tracking-normal placeholder:text-[#a6b3c5] hover:border-[#cdd9ec] focus:border-[#7aa2f7] focus:bg-white focus:ring-4 focus:ring-[#3b6cf5]/10 disabled:opacity-60 disabled:placeholder:text-[#b9c2cf] xl:h-[58px] xl:rounded-[14px] xl:pl-[52px] xl:pr-[122px] xl:text-[15px]"
+            />
+            <button
+              type="button"
+              onClick={() => void sendCode()}
+              disabled={busy || countdown > 0}
+              aria-live="polite"
+              className="absolute right-2 top-1/2 flex h-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-[#eef3fb] px-3 text-[12px] font-medium text-[#3b6cf5] transition-all duration-200 hover:bg-[#e2ebfb] disabled:cursor-not-allowed disabled:text-[#9aa6b8] xl:h-10 xl:px-4 xl:text-[12.5px]"
+            >
+              {countdown > 0
+                ? `${countdown}s 后重发`
+                : codeSent
+                  ? '重新发送'
+                  : '发送验证码'}
+            </button>
+          </div>
+
+          {/* 发送成功提示 / 错误提示 */}
+          {message ? (
+            <p
+              id="login-message"
+              role="alert"
+              className="mt-3 flex items-start gap-1.5 text-[11.5px] leading-5 text-[#d2493f]"
+            >
+              <AlertCircle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+              {message}
+            </p>
+          ) : (
+            codeSent && (
+              <p className="mt-3 flex items-start gap-1.5 text-[11.5px] leading-5 text-[#5f9d7a]" role="status">
+                <CheckCircle2 size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+                验证码已发送至 {email.trim()}，60 秒内输入有效。
+              </p>
+            )
+          )}
+
+          <button type="submit" disabled={busy} className={BUTTON_CLASS}>
+            {redirecting ? (
+              <>
+                <Loader2 size={16} className="lgc-spin" aria-hidden="true" />
+                登录成功，正在跳转…
+              </>
+            ) : busy ? (
+              <>
+                <Loader2 size={16} className="lgc-spin" aria-hidden="true" />
+                登录中…
+              </>
+            ) : (
+              <>
+                登录
+                <ArrowRight size={16} strokeWidth={2.2} aria-hidden="true" />
+              </>
+            )}
+          </button>
+        </form>
+      )}
+
+      {/* 密码登录：邮箱 + 密码双重校验 */}
+      {mode === 'password' && (
+        <form onSubmit={handlePasswordSubmit} noValidate className="mt-6 xl:mt-7">
+          <Field
             id="account"
-            name="account"
             type="email"
             autoComplete="email"
             inputMode="email"
             placeholder="name@example.com"
             value={email}
-            disabled={sending}
-            aria-invalid={status === 'error'}
-            aria-describedby={message ? 'login-message' : undefined}
-            onChange={(event) => {
-              setEmail(event.target.value)
-              if (status === 'error') {
-                setStatus('idle')
-                setMessage('')
-              }
+            disabled={busy}
+            invalid={status === 'error'}
+            describedBy={message ? 'login-message' : undefined}
+            onValueChange={(value) => {
+              setEmail(value)
+              clearFeedback()
             }}
-            className="h-[46px] w-full rounded-xl border border-[#e3eaf5] bg-[#fbfcff] pl-11 pr-4 text-[13.5px] text-[#22314a] outline-none transition-all duration-200 placeholder:text-[#a6b3c5] hover:border-[#cdd9ec] focus:border-[#7aa2f7] focus:bg-white focus:ring-4 focus:ring-[#3b6cf5]/10 disabled:opacity-60 xl:h-[58px] xl:rounded-[14px] xl:pl-[52px] xl:pr-5 xl:text-[15px]"
+            icon={<EnvelopeIcon className="size-4 xl:size-[18px]" />}
           />
-        </div>
+          <div className="mt-3">
+            <Field
+              id="password"
+              type="password"
+              autoComplete="current-password"
+              placeholder="请输入密码"
+              value={password}
+              disabled={busy}
+              invalid={status === 'error'}
+              describedBy={message ? 'login-message' : undefined}
+              onValueChange={(value) => {
+                setPassword(value)
+                clearFeedback()
+              }}
+              icon={<Lock size={16} strokeWidth={1.6} aria-hidden="true" className="xl:size-[18px]" />}
+            />
+          </div>
 
-        {message && (
-          <p
-            id="login-message"
-            role="alert"
-            className="mt-3 flex items-start gap-1.5 text-[11.5px] leading-5 text-[#d2493f]"
-          >
-            <AlertCircle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
-            {message}
-          </p>
-        )}
-
-        <button
-          type="submit"
-          disabled={sending}
-          className="mt-4 flex h-[46px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[linear-gradient(100deg,#4f82fb_0%,#3b6cf5_52%,#2f57ea_100%)] text-[14px] font-semibold tracking-[0.02em] text-white shadow-[0_14px_28px_-12px_rgba(59,108,245,0.75)] transition-all duration-200 hover:brightness-[1.04] hover:shadow-[0_16px_32px_-12px_rgba(59,108,245,0.85)] active:translate-y-px disabled:cursor-not-allowed disabled:opacity-70 xl:mt-6 xl:h-[58px] xl:text-[15.5px]"
-        >
-          {sending ? (
-            <>
-              <Loader2 size={16} className="lgc-spin" aria-hidden="true" />
-              发送中…
-            </>
-          ) : (
-            <>
-              发送登录链接
-              <ArrowRight size={16} strokeWidth={2.2} aria-hidden="true" />
-            </>
+          {message && (
+            <p
+              id="login-message"
+              role="alert"
+              className="mt-3 flex items-start gap-1.5 text-[11.5px] leading-5 text-[#d2493f]"
+            >
+              <AlertCircle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+              {message}
+            </p>
           )}
-        </button>
-      </form>
+
+          <button type="submit" disabled={busy} className={BUTTON_CLASS}>
+            {redirecting ? (
+              <>
+                <Loader2 size={16} className="lgc-spin" aria-hidden="true" />
+                登录成功，正在跳转…
+              </>
+            ) : busy ? (
+              <>
+                <Loader2 size={16} className="lgc-spin" aria-hidden="true" />
+                登录中…
+              </>
+            ) : (
+              <>
+                登录
+                <ArrowRight size={16} strokeWidth={2.2} aria-hidden="true" />
+              </>
+            )}
+          </button>
+
+          <p className="mt-3 text-center text-[11px] text-[#9ca9ba]">
+            还没有账号？
+            <button
+              type="button"
+              onClick={() => switchMode('register')}
+              className="cursor-pointer font-medium text-[#3b6cf5] underline-offset-4 transition-colors hover:underline"
+            >
+              立即注册
+            </button>
+          </p>
+        </form>
+      )}
+
+      {/* 注册：手机号 + 用户名 + 邮箱 + 密码 */}
+      {mode === 'register' && (
+        <form onSubmit={handleRegisterSubmit} noValidate className="mt-6 xl:mt-7">
+          <Field
+            id="reg-username"
+            type="text"
+            autoComplete="username"
+            placeholder="用户名（2-20 个字符）"
+            value={username}
+            disabled={busy}
+            invalid={status === 'error'}
+            describedBy={message ? 'login-message' : undefined}
+            onValueChange={(value) => {
+              setUsername(value)
+              clearFeedback()
+            }}
+            icon={<User size={16} strokeWidth={1.6} aria-hidden="true" className="xl:size-[18px]" />}
+          />
+          <div className="mt-3">
+            <Field
+              id="reg-phone"
+              type="tel"
+              autoComplete="tel"
+              inputMode="tel"
+              placeholder="手机号（11 位）"
+              value={phone}
+              disabled={busy}
+              invalid={status === 'error'}
+              describedBy={message ? 'login-message' : undefined}
+              onValueChange={(value) => {
+                setPhone(value)
+                clearFeedback()
+              }}
+              icon={<Phone size={16} strokeWidth={1.6} aria-hidden="true" className="xl:size-[18px]" />}
+            />
+          </div>
+          <div className="mt-3">
+            <Field
+              id="reg-email"
+              type="email"
+              autoComplete="email"
+              inputMode="email"
+              placeholder="邮箱（用于登录与验证）"
+              value={email}
+              disabled={busy}
+              invalid={status === 'error'}
+              describedBy={message ? 'login-message' : undefined}
+              onValueChange={(value) => {
+                setEmail(value)
+                clearFeedback()
+              }}
+              icon={<EnvelopeIcon className="size-4 xl:size-[18px]" />}
+            />
+          </div>
+          <div className="mt-3">
+            <Field
+              id="reg-password"
+              type="password"
+              autoComplete="new-password"
+              placeholder="密码（≥8 位，含字母和数字）"
+              value={password}
+              disabled={busy}
+              invalid={status === 'error'}
+              describedBy={message ? 'login-message' : undefined}
+              onValueChange={(value) => {
+                setPassword(value)
+                clearFeedback()
+              }}
+              icon={<Lock size={16} strokeWidth={1.6} aria-hidden="true" className="xl:size-[18px]" />}
+            />
+          </div>
+          <div className="mt-3">
+            <Field
+              id="reg-confirm"
+              type="password"
+              autoComplete="new-password"
+              placeholder="确认密码"
+              value={confirmPassword}
+              disabled={busy}
+              invalid={status === 'error'}
+              describedBy={message ? 'login-message' : undefined}
+              onValueChange={(value) => {
+                setConfirmPassword(value)
+                clearFeedback()
+              }}
+              icon={<Lock size={16} strokeWidth={1.6} aria-hidden="true" className="xl:size-[18px]" />}
+            />
+          </div>
+
+          {message && (
+            <p
+              id="login-message"
+              role="alert"
+              className="mt-3 flex items-start gap-1.5 text-[11.5px] leading-5 text-[#d2493f]"
+            >
+              <AlertCircle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+              {message}
+            </p>
+          )}
+
+          <button type="submit" disabled={busy} className={BUTTON_CLASS}>
+            {redirecting ? (
+              <>
+                <Loader2 size={16} className="lgc-spin" aria-hidden="true" />
+                注册成功，正在跳转…
+              </>
+            ) : busy ? (
+              <>
+                <Loader2 size={16} className="lgc-spin" aria-hidden="true" />
+                注册中…
+              </>
+            ) : (
+              <>
+                注册并登录
+                <ArrowRight size={16} strokeWidth={2.2} aria-hidden="true" />
+              </>
+            )}
+          </button>
+
+          <p className="mt-3 text-center text-[11px] text-[#9ca9ba]">
+            已有账号？
+            <button
+              type="button"
+              onClick={() => switchMode('password')}
+              className="cursor-pointer font-medium text-[#3b6cf5] underline-offset-4 transition-colors hover:underline"
+            >
+              直接登录
+            </button>
+          </p>
+        </form>
+      )}
     </div>
   )
 }

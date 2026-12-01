@@ -187,11 +187,48 @@
   animation: board-column-glow 1.4s ease-in-out infinite;
 }
 
+/* ---------- 概览页图表动效 ---------- */
+/* 转化率横条入场：从左向右生长（stagger 用 inline animationDelay） */
+@keyframes bar-grow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.bar-grow {
+  transform-origin: left center;
+  animation: bar-grow 0.6s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+/* 趋势折线入场：从左向右描绘 */
+@keyframes trend-draw {
+  from {
+    stroke-dashoffset: 600;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.trend-draw {
+  stroke-dasharray: 600;
+  animation: trend-draw 1s ease-out both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .board-wobble,
   .board-drop-bounce,
-  .board-column-glow {
+  .board-column-glow,
+  .bar-grow,
+  .trend-draw {
     animation: none !important;
+  }
+
+  .trend-draw {
+    stroke-dasharray: none;
   }
 }
 
